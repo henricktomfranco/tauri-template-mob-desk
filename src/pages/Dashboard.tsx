@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import Home from '@/components/Home';
+import NotesPage from '@/pages/NotesPage';
 
 interface DashboardProps {
   user: { id: string; username: string; createdAt: string };
@@ -11,7 +12,7 @@ interface DashboardProps {
 
 export default function Dashboard({ user, theme, toggleTheme }: DashboardProps) {
   const { logout } = useAuth();
-  const [view, setView] = useState<'home' | 'settings'>('home');
+  const [view, setView] = useState<'home' | 'settings' | 'notes'>('home');
 
   const handleLogout = async () => {
     await logout();
@@ -40,6 +41,12 @@ export default function Dashboard({ user, theme, toggleTheme }: DashboardProps) 
             >
               <span className="w-5">⚙️</span> Settings
             </button>
+            <button
+              onClick={() => setView('notes')}
+              className={cn('flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors', view === 'notes' ? 'bg-primary/10 text-primary' : 'text-foreground hover:bg-accent')}
+            >
+              <span className="w-5">📝</span> Notes
+            </button>
           </nav>
           <div className="mt-auto pt-4 border-t border-border">
             <button onClick={handleLogout} className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-destructive hover:bg-destructive/10">
@@ -49,7 +56,7 @@ export default function Dashboard({ user, theme, toggleTheme }: DashboardProps) 
         </aside>
       )}
       <main className="flex-1 overflow-y-auto p-4 md:p-6">
-        {view === 'home' ? <Home user={user} /> : <Settings user={user} theme={theme} toggleTheme={toggleTheme} />}
+        {view === 'home' ? <Home user={user} /> : view === 'settings' ? <Settings user={user} theme={theme} toggleTheme={toggleTheme} /> : <NotesPage />}
       </main>
       {isMobile && (
         <nav className="fixed bottom-0 left-0 right-0 border-t border-border bg-background/95 backdrop-blur p-2">
@@ -65,6 +72,12 @@ export default function Dashboard({ user, theme, toggleTheme }: DashboardProps) 
               className={cn('flex flex-col items-center gap-1 text-sm', view === 'settings' ? 'text-primary' : 'text-muted-foreground')}
             >
               <span className="text-xl">⚙️</span> Settings
+            </button>
+            <button
+              onClick={() => setView('notes')}
+              className={cn('flex flex-col items-center gap-1 text-sm', view === 'notes' ? 'text-primary' : 'text-muted-foreground')}
+            >
+              <span className="text-xl">📝</span> Notes
             </button>
             <button
               onClick={handleLogout}

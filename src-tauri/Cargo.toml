@@ -3,6 +3,14 @@ name = "myapps-backend"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "myapps_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+sqlite = ["rusqlite"]
+
 [dependencies]
 tauri = "2"
 serde = { version = "1", features = ["derive"] }
@@ -13,6 +21,11 @@ rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 thiserror = "2"
+
+[dependencies.rusqlite]
+version = "0.31"
+optional = true
+features = ["bundled"]
 
 [profile.release]
 opt-level = 3
