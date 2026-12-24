@@ -1908,6 +1908,7 @@ dependencies = [
  "serde_json",
  "sled",
  "tauri",
+ "tauri-build",
  "thiserror 2.0.24",
  "uuid",
 ]
