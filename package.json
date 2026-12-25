@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "description": "MyApps — reusable Tauri 2 + React starter framework",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",

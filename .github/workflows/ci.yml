@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  frontend:
+    name: Frontend (tests, TypeScript, production build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  backend:
+    name: Backend (sled + sqlite tests, clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+      - name: Tests (default sled store)
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Tests (sqlite feature)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features sqlite
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - name: Clippy (sqlite feature, warnings are errors)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --features sqlite -- -D warnings
+
+  # Cost control: Android builds are expensive (~15 min). Runs ONLY on manual
+  # trigger from the Actions tab, never on push/PR.
+  android:
+    name: Android debug APK (manual trigger only)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Build debug APK (regenerates gen/android gradle wiring)
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
+        run: |
+          sdkmanager "ndk;26.1.10909125" > /dev/null
+          yes | sdkmanager --licenses > /dev/null || true
+          npx tauri android init
+          npx tauri android build --apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-universal-debug-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
