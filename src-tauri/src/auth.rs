@@ -1,11 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sled::{Db, IVec};
+use sled::IVec;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -84,6 +83,8 @@ pub enum AuthError {
     SessionNotFound,
     #[error("session expired")]
     SessionExpired,
+    #[error("note not found")]
+    NoteNotFound,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -115,20 +116,17 @@ pub trait AuthStore: Send + Sync {
     fn current_user(&self, token: &str) -> Result<User, AuthError>;
     fn create_note(&self, user_id: &str, title: &str, content: &str) -> Result<Note, AuthError>;
     fn get_notes(&self, user_id: &str) -> Result<Vec<Note>, AuthError>;
-    fn get_note(&self, id: &str) -> Result<Option<Note>, AuthError>;
-    fn update_note(&self, id: &str, title: &str, content: &str) -> Result<(), AuthError>;
-    fn delete_note(&self, id: &str) -> Result<(), AuthError>;
+    /// Ownership note: user_id must match the note owner, otherwise the note
+    /// is reported as not found (existence is not leaked cross-user).
+    /// Exercised by store tests; command exposure pending.
+    #[allow(dead_code)]
+    fn get_note(&self, user_id: &str, id: &str) -> Result<Option<Note>, AuthError>;
+    fn update_note(&self, user_id: &str, id: &str, title: &str, content: &str) -> Result<(), AuthError>;
+    fn delete_note(&self, user_id: &str, id: &str) -> Result<(), AuthError>;
 }
 
 fn now_iso() -> String {
     Utc::now().to_rfc3339()
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 fn new_token() -> String {
@@ -147,7 +145,7 @@ impl SledAuthStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
         let path = path.into();
         std::fs::create_dir_all(&path).map_err(|e| AuthError::Internal(e.to_string()))?;
-        let db = Db::open(&path).map_err(|e| AuthError::Internal(e.to_string()))?;
+        let db = sled::open(&path).map_err(|e| AuthError::Internal(e.to_string()))?;
         let users = db.open_tree("users").map_err(AuthError::from)?;
         let credentials = db.open_tree("credentials").map_err(AuthError::from)?;
         let sessions = db.open_tree("sessions").map_err(AuthError::from)?;
@@ -297,14 +295,21 @@ impl AuthStore for SledAuthStore {
         Ok(notes)
     }
 
-    fn get_note(&self, id: &str) -> Result<Option<Note>, AuthError> {
-        self.get_json::<Note>(&self.notes, id.as_bytes())
+    fn get_note(&self, user_id: &str, id: &str) -> Result<Option<Note>, AuthError> {
+        match self.get_json::<Note>(&self.notes, id.as_bytes())? {
+            Some(note) if note.user_id == user_id => Ok(Some(note)),
+            // Cross-user or unknown ids are indistinguishable: no existence leak.
+            _ => Ok(None),
+        }
     }
 
-    fn update_note(&self, id: &str, title: &str, content: &str) -> Result<(), AuthError> {
+    fn update_note(&self, user_id: &str, id: &str, title: &str, content: &str) -> Result<(), AuthError> {
         let mut note = self
             .get_json::<Note>(&self.notes, id.as_bytes())?
-            .ok_or_else(|| AuthError::Internal("note not found".to_string()))?;
+            .ok_or(AuthError::NoteNotFound)?;
+        if note.user_id != user_id {
+            return Err(AuthError::NoteNotFound);
+        }
         note.title = title.to_string();
         note.content = content.to_string();
         note.updated_at = now_iso();
@@ -312,7 +317,13 @@ impl AuthStore for SledAuthStore {
         Ok(())
     }
 
-    fn delete_note(&self, id: &str) -> Result<(), AuthError> {
+    fn delete_note(&self, user_id: &str, id: &str) -> Result<(), AuthError> {
+        let note = self
+            .get_json::<Note>(&self.notes, id.as_bytes())?
+            .ok_or(AuthError::NoteNotFound)?;
+        if note.user_id != user_id {
+            return Err(AuthError::NoteNotFound);
+        }
         self.notes.remove(id.as_bytes()).map_err(AuthError::from)?;
         Ok(())
     }
@@ -330,14 +341,112 @@ pub struct AppState {
 mod tests {
     use super::*;
 
-    fn temp_store() -> SledAuthStore {
+    fn temp_sled() -> SledAuthStore {
         let dir = std::env::temp_dir().join(format!("myapps_test_{}", Uuid::new_v4()));
         SledAuthStore::open(&dir).expect("open temp store")
     }
 
+    #[cfg(feature = "sqlite")]
+    fn temp_sqlite() -> SqliteAuthStore {
+        let dir = std::env::temp_dir().join(format!("myapps_sqlite_test_{}", Uuid::new_v4()));
+        SqliteAuthStore::open(dir.join("test.db")).expect("open temp sqlite store")
+    }
+
+    // ---- shared behavior exercised against EVERY storage implementation ----
+
+    fn two_users_with_note(store: &dyn AuthStore) -> (String, String, String) {
+        let owner = store.register("owner", "pw1").unwrap();
+        let intruder = store.register("intruder", "pw2").unwrap();
+        let note = store
+            .create_note(&owner.id, "Title", "Secret content")
+            .unwrap();
+        (owner.id, intruder.id, note.id)
+    }
+
+    fn exercise_auth_flow(store: &dyn AuthStore) {
+        let user = store.register("alice", "password123").unwrap();
+        assert_eq!(user.username, "alice");
+        let (u, session) = store.login("alice", "password123").unwrap();
+        assert_eq!(u.id, user.id);
+        assert!(matches!(
+            store.login("alice", "wrong"),
+            Err(AuthError::InvalidCredentials)
+        ));
+        assert!(matches!(
+            store.login("ghost", "pw"),
+            Err(AuthError::InvalidCredentials)
+        ));
+        store.logout(&session.token).unwrap();
+        assert!(matches!(
+            store.current_user(&session.token),
+            Err(AuthError::SessionNotFound)
+        ));
+    }
+
+    fn exercise_owner_can_update(store: &dyn AuthStore) {
+        let (owner, _, id) = two_users_with_note(store);
+        store.update_note(&owner, &id, "New title", "New body").unwrap();
+        let notes = store.get_notes(&owner).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "New title");
+        assert_eq!(notes[0].content, "New body");
+    }
+
+    fn exercise_owner_can_delete(store: &dyn AuthStore) {
+        let (owner, _, id) = two_users_with_note(store);
+        store.delete_note(&owner, &id).unwrap();
+        assert!(store.get_notes(&owner).unwrap().is_empty());
+        assert!(store.get_note(&owner, &id).unwrap().is_none());
+    }
+
+    fn exercise_cross_user_update_rejected(store: &dyn AuthStore) {
+        let (owner, intruder, id) = two_users_with_note(store);
+        let err = store
+            .update_note(&intruder, &id, "Hacked", "Hacked body")
+            .unwrap_err();
+        assert!(matches!(err, AuthError::NoteNotFound));
+        // Failed cross-user operation must not alter the original note.
+        let notes = store.get_notes(&owner).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Title");
+        assert_eq!(notes[0].content, "Secret content");
+    }
+
+    fn exercise_cross_user_delete_rejected(store: &dyn AuthStore) {
+        let (owner, intruder, id) = two_users_with_note(store);
+        let err = store.delete_note(&intruder, &id).unwrap_err();
+        assert!(matches!(err, AuthError::NoteNotFound));
+        // Failed cross-user operation must not delete the original note.
+        let notes = store.get_notes(&owner).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].content, "Secret content");
+    }
+
+    fn exercise_get_note_ownership(store: &dyn AuthStore) {
+        let (owner, intruder, id) = two_users_with_note(store);
+        assert!(store.get_note(&owner, &id).unwrap().is_some());
+        // Cross-user reads report not-found: existence is not leaked.
+        assert!(store.get_note(&intruder, &id).unwrap().is_none());
+        assert!(store.get_note(&owner, "missing-id").unwrap().is_none());
+    }
+
+    fn exercise_unknown_note_rejected(store: &dyn AuthStore) {
+        let (owner, _, _) = two_users_with_note(store);
+        assert!(matches!(
+            store.update_note(&owner, "missing-id", "t", "c"),
+            Err(AuthError::NoteNotFound)
+        ));
+        assert!(matches!(
+            store.delete_note(&owner, "missing-id"),
+            Err(AuthError::NoteNotFound)
+        ));
+    }
+
+    // ---- sled auth tests (default store) ----
+
     #[test]
     fn register_and_login() {
-        let store = temp_store();
+        let store = temp_sled();
         let user = store.register("alice", "password123").unwrap();
         assert_eq!(user.username, "alice");
         assert!(!user.id.is_empty());
@@ -349,7 +458,7 @@ mod tests {
 
     #[test]
     fn wrong_password_rejected() {
-        let store = temp_store();
+        let store = temp_sled();
         store.register("bob", "secret").unwrap();
         assert!(matches!(
             store.login("bob", "wrong"),
@@ -359,7 +468,7 @@ mod tests {
 
     #[test]
     fn unknown_user_rejected() {
-        let store = temp_store();
+        let store = temp_sled();
         assert!(matches!(
             store.login("nope", "pw"),
             Err(AuthError::InvalidCredentials)
@@ -368,7 +477,7 @@ mod tests {
 
     #[test]
     fn session_lifecycle() {
-        let store = temp_store();
+        let store = temp_sled();
         store.register("carol", "pw").unwrap();
         let (_, session) = store.login("carol", "pw").unwrap();
 
@@ -384,7 +493,7 @@ mod tests {
 
     #[test]
     fn duplicate_register_rejected() {
-        let store = temp_store();
+        let store = temp_sled();
         store.register("dave", "pw").unwrap();
         assert!(matches!(
             store.register("dave", "pw2"),
@@ -394,25 +503,116 @@ mod tests {
 
     #[test]
     fn empty_credentials_rejected() {
-        let store = temp_store();
+        let store = temp_sled();
         assert!(store.register("", "pw").is_ok()); // store allows empty usernames; validation is frontend-side
         assert!(matches!(
             store.login("", "nope"),
             Err(AuthError::InvalidCredentials)
         ));
     }
+
+    // ---- note ownership: sled (default store) ----
+
+    #[test]
+    fn sled_auth_flow() {
+        exercise_auth_flow(&temp_sled());
+    }
+
+    #[test]
+    fn sled_owner_can_update_note() {
+        exercise_owner_can_update(&temp_sled());
+    }
+
+    #[test]
+    fn sled_owner_can_delete_note() {
+        exercise_owner_can_delete(&temp_sled());
+    }
+
+    #[test]
+    fn sled_cross_user_update_rejected_and_note_unchanged() {
+        exercise_cross_user_update_rejected(&temp_sled());
+    }
+
+    #[test]
+    fn sled_cross_user_delete_rejected_and_note_kept() {
+        exercise_cross_user_delete_rejected(&temp_sled());
+    }
+
+    #[test]
+    fn sled_get_note_respects_ownership() {
+        exercise_get_note_ownership(&temp_sled());
+    }
+
+    #[test]
+    fn sled_unknown_note_rejected() {
+        exercise_unknown_note_rejected(&temp_sled());
+    }
+
+    // ---- note ownership + auth smoke: sqlite (feature-gated store) ----
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_auth_flow() {
+        exercise_auth_flow(&temp_sqlite());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_owner_can_update_note() {
+        exercise_owner_can_update(&temp_sqlite());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_owner_can_delete_note() {
+        exercise_owner_can_delete(&temp_sqlite());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_cross_user_update_rejected_and_note_unchanged() {
+        exercise_cross_user_update_rejected(&temp_sqlite());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_cross_user_delete_rejected_and_note_kept() {
+        exercise_cross_user_delete_rejected(&temp_sqlite());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_get_note_respects_ownership() {
+        exercise_get_note_ownership(&temp_sqlite());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_unknown_note_rejected() {
+        exercise_unknown_note_rejected(&temp_sqlite());
+    }
 }
 
+/// SQLite-backed store. Not wired into the app by default (lib.rs uses the
+/// sled store); kept as the production upgrade path behind `--features sqlite`
+/// and fully exercised by the feature-gated test suite.
 #[cfg(feature = "sqlite")]
+#[allow(dead_code)]
 pub struct SqliteAuthStore {
     db: std::sync::Mutex<Connection>,
 }
 
 #[cfg(feature = "sqlite")]
+#[allow(dead_code)]
 impl SqliteAuthStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
         let path = path.into();
-        std::fs::create_dir_all(&path).map_err(|e| AuthError::Internal(e.to_string()))?;
+        // `path` is the database FILE; only its parent directory is created.
+        // (The previous create_dir_all(&path) turned the db path into a
+        // directory, which made Connection::open fail at runtime.)
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| AuthError::Internal(e.to_string()))?;
+        }
         let conn = Connection::open(&path).map_err(|e| AuthError::Internal(e.to_string()))?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS users (
@@ -623,11 +823,11 @@ impl AuthStore for SqliteAuthStore {
         Ok(notes)
     }
 
-    fn get_note(&self, id: &str) -> Result<Option<Note>, AuthError> {
+    fn get_note(&self, user_id: &str, id: &str) -> Result<Option<Note>, AuthError> {
         let db = self.db.lock().map_err(|e| AuthError::Internal(e.to_string()))?;
         db.query_row(
-            "SELECT id, user_id, title, content, created_at, updated_at FROM notes WHERE id = ?1",
-            params![id],
+            "SELECT id, user_id, title, content, created_at, updated_at FROM notes WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
             |row| {
                 Ok(Note {
                     id: row.get(0)?,
@@ -643,20 +843,29 @@ impl AuthStore for SqliteAuthStore {
         .map_err(|e| AuthError::Internal(e.to_string()))
     }
 
-    fn update_note(&self, id: &str, title: &str, content: &str) -> Result<(), AuthError> {
+    fn update_note(&self, user_id: &str, id: &str, title: &str, content: &str) -> Result<(), AuthError> {
         let db = self.db.lock().map_err(|e| AuthError::Internal(e.to_string()))?;
-        db.execute(
-            "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
-            params![title, content, now_iso(), id],
+        let changed = db.execute(
+            "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4 AND user_id = ?5",
+            params![title, content, now_iso(), id, user_id],
         )
         .map_err(|e| AuthError::Internal(e.to_string()))?;
+        if changed == 0 {
+            return Err(AuthError::NoteNotFound);
+        }
         Ok(())
     }
 
-    fn delete_note(&self, id: &str) -> Result<(), AuthError> {
+    fn delete_note(&self, user_id: &str, id: &str) -> Result<(), AuthError> {
         let db = self.db.lock().map_err(|e| AuthError::Internal(e.to_string()))?;
-        db.execute("DELETE FROM notes WHERE id = ?1", params![id])
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        let changed = db.execute(
+            "DELETE FROM notes WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
+        )
+        .map_err(|e| AuthError::Internal(e.to_string()))?;
+        if changed == 0 {
+            return Err(AuthError::NoteNotFound);
+        }
         Ok(())
     }
 }

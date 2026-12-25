@@ -1,8 +1,12 @@
+// Large `Err` payloads (ApiResponse / AuthError) are intentional: the command
+// layer always returns envelopes, and this crate never sits on a hot error path.
+#![allow(clippy::result_large_err)]
+
 use std::sync::Arc;
 use tauri::{Manager, State};
 
 mod auth;
-use auth::{ApiResponse, AppState, AuthError, Note};
+use auth::{ApiResponse, AppState, AuthError, AuthStore, User};
 
 fn require_token(state: &State<'_, AppState>) -> Result<String, ApiResponse> {
     state
@@ -11,6 +15,16 @@ fn require_token(state: &State<'_, AppState>) -> Result<String, ApiResponse> {
         .expect("current_token poisoned")
         .clone()
         .ok_or_else(|| ApiResponse::err(AuthError::SessionNotFound))
+}
+
+/// Resolves the calling user exclusively from the server-side session token.
+/// A missing or invalid token is rejected before any store access; client-supplied
+/// user ids are never trusted for authorization.
+fn authorized_user(store: &Arc<dyn AuthStore>, token: &Option<String>) -> Result<User, ApiResponse> {
+    let token = token
+        .as_ref()
+        .ok_or_else(|| ApiResponse::err(AuthError::SessionNotFound))?;
+    store.current_user(token).map_err(ApiResponse::err)
 }
 
 #[tauri::command]
@@ -64,45 +78,45 @@ async fn auth_current_user(state: State<'_, AppState>) -> Result<ApiResponse, St
 
 #[tauri::command]
 async fn note_create(state: State<'_, AppState>, title: String, content: String) -> Result<ApiResponse, String> {
-    Ok(match require_token(&state) {
+    Ok(match authorized_user(&state.store, &state.current_token.lock().expect("current_token poisoned")) {
         Err(resp) => resp,
-        Ok(token) => match state.store.current_user(&token) {
+        Ok(user) => match state.store.create_note(&user.id, &title, &content) {
+            Ok(note) => ApiResponse { note: Some(note), ..ApiResponse::ok() },
             Err(e) => ApiResponse::err(e),
-            Ok(user) => match state.store.create_note(&user.id, &title, &content) {
-                Ok(note) => ApiResponse { note: Some(note), ..ApiResponse::ok() },
-                Err(e) => ApiResponse::err(e),
-            },
         },
     })
 }
 
 #[tauri::command]
 async fn note_list(state: State<'_, AppState>) -> Result<ApiResponse, String> {
-    Ok(match require_token(&state) {
+    Ok(match authorized_user(&state.store, &state.current_token.lock().expect("current_token poisoned")) {
         Err(resp) => resp,
-        Ok(token) => match state.store.current_user(&token) {
+        Ok(user) => match state.store.get_notes(&user.id) {
+            Ok(notes) => ApiResponse { notes: Some(notes), ..ApiResponse::ok() },
             Err(e) => ApiResponse::err(e),
-            Ok(user) => match state.store.get_notes(&user.id) {
-                Ok(notes) => ApiResponse { notes: Some(notes), ..ApiResponse::ok() },
-                Err(e) => ApiResponse::err(e),
-            },
         },
     })
 }
 
 #[tauri::command]
 async fn note_update(state: State<'_, AppState>, id: String, title: String, content: String) -> Result<ApiResponse, String> {
-    Ok(match state.store.update_note(&id, &title, &content) {
-        Ok(()) => ApiResponse::ok(),
-        Err(e) => ApiResponse::err(e),
+    Ok(match authorized_user(&state.store, &state.current_token.lock().expect("current_token poisoned")) {
+        Err(resp) => resp,
+        Ok(user) => match state.store.update_note(&user.id, &id, &title, &content) {
+            Ok(()) => ApiResponse::ok(),
+            Err(e) => ApiResponse::err(e),
+        },
     })
 }
 
 #[tauri::command]
 async fn note_delete(state: State<'_, AppState>, id: String) -> Result<ApiResponse, String> {
-    Ok(match state.store.delete_note(&id) {
-        Ok(()) => ApiResponse::ok(),
-        Err(e) => ApiResponse::err(e),
+    Ok(match authorized_user(&state.store, &state.current_token.lock().expect("current_token poisoned")) {
+        Err(resp) => resp,
+        Ok(user) => match state.store.delete_note(&user.id, &id) {
+            Ok(()) => ApiResponse::ok(),
+            Err(e) => ApiResponse::err(e),
+        },
     })
 }
 
@@ -136,4 +150,41 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auth::SledAuthStore;
+
+    fn test_store() -> Arc<dyn AuthStore> {
+        let dir = std::env::temp_dir().join(format!("myapps_lib_test_{}", uuid::Uuid::new_v4()));
+        Arc::new(SledAuthStore::open(dir).expect("open temp store"))
+    }
+
+    #[test]
+    fn unauthenticated_note_access_is_rejected() {
+        let store = test_store();
+        let resp = authorized_user(&store, &None).unwrap_err();
+        assert!(!resp.ok);
+        assert_eq!(resp.error.as_deref(), Some("session not found"));
+    }
+
+    #[test]
+    fn invalid_session_token_is_rejected() {
+        let store = test_store();
+        let resp = authorized_user(&store, &Some("bogus-token".to_string())).unwrap_err();
+        assert!(!resp.ok);
+        assert_eq!(resp.error.as_deref(), Some("session not found"));
+    }
+
+    #[test]
+    fn valid_session_resolves_owner() {
+        let store = test_store();
+        let user = store.register("alice", "password123").unwrap();
+        let (_, session) = store.login("alice", "password123").unwrap();
+        let resolved = authorized_user(&store, &Some(session.token)).unwrap();
+        assert_eq!(resolved.id, user.id);
+        assert_eq!(resolved.username, "alice");
+    }
 }
