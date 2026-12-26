@@ -48,14 +48,19 @@ pub struct ApiResponse {
     pub notes: Option<Vec<Note>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Set on login/restore: whether the session token was durably persisted
+    /// to secure storage. `false` means the session is valid for this launch
+    /// only; the UI may surface a notice. Never exposes the token itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persisted: Option<bool>,
 }
 
 impl ApiResponse {
     pub fn ok() -> Self {
-        Self { ok: true, user: None, note: None, notes: None, error: None }
+        Self { ok: true, user: None, note: None, notes: None, error: None, persisted: None }
     }
     pub fn err(e: AuthError) -> Self {
-        Self { ok: false, user: None, note: None, notes: None, error: Some(e.to_string()) }
+        Self { ok: false, user: None, note: None, notes: None, error: Some(e.to_string()), persisted: None }
     }
 }
 
@@ -162,6 +167,16 @@ impl SledAuthStore {
         let encoded = serde_json::to_vec(value)?;
         tree.insert(IVec::from(key), IVec::from(encoded)).map_err(AuthError::from)?;
         Ok(())
+    }
+
+    /// Test-only: force-expire a stored session so restore/expiry handling can
+    /// be tested without clock control.
+    #[cfg(test)]
+    pub fn expire_session_for_test(&self, token: &str) {
+        if let Ok(Some(mut session)) = self.get_json::<Session>(&self.sessions, token.as_bytes()) {
+            session.expires_at = "2000-01-01T00:00:00+00:00".to_string();
+            let _ = self.insert_json(&self.sessions, token.as_bytes(), &session);
+        }
     }
 
     fn get_json<T: for<'de> Deserialize<'de>>(
@@ -335,6 +350,8 @@ impl AuthStore for SledAuthStore {
 pub struct AppState {
     pub store: Arc<dyn AuthStore>,
     pub current_token: std::sync::Mutex<Option<String>>,
+    /// Platform secure storage for the session token (never plaintext).
+    pub secure: Arc<dyn crate::secure_store::SecureStore>,
 }
 
 #[cfg(test)]

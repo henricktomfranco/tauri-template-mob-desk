@@ -18,6 +18,7 @@ serde_json = "1"
 sled = "0.34"
 argon2 = "0.5"
 rand = "0.8"
+keyring = { version = "4", features = ["android-native-keyring-store"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 thiserror = "2"
