@@ -7,8 +7,8 @@ React UI (src/)  ──invoke──▶  Tauri commands (src-tauri/src/lib.rs)
                                    │ authorized_user() — session-derived identity
                                    ▼
                              AuthStore trait (src-tauri/src/auth.rs)
-                             ├── SledAuthStore   (default, embedded KV)
-                             └── SqliteAuthStore (--features sqlite, upgrade path)
+                             ├── SqliteAuthStore (default — bundled SQLite, versioned migrations)
+                             └── SledAuthStore   (legacy KV, optional `sled` feature)
 ```
 
 Included: register/login with Argon2 hashing, session tokens, per-user Notes CRUD with server-side ownership enforcement, dashboard shell (sidebar + mobile nav), light/dark theme, UI kit, full icon sets.
@@ -42,8 +42,8 @@ npm test                    # 13 vitest tests
 npm run build               # tsc + vite production build
 
 cd src-tauri
-PKG_CONFIG=/usr/bin/pkg-config cargo test                        # sled store tests
-PKG_CONFIG=/usr/bin/pkg-config cargo test --features sqlite      # sqlite store tests
+PKG_CONFIG=/usr/bin/pkg-config cargo test                        # default SQLite store + migrations
+PKG_CONFIG=/usr/bin/pkg-config cargo test --features sled        # optional legacy sled store
 PKG_CONFIG=/usr/bin/pkg-config cargo clippy -- -D warnings
 cd ..
 
@@ -82,6 +82,6 @@ The script rewrites all identity references (bundle id, crate/lib names, product
 
 ## Known limitations
 
-- Session tokens live in memory only — restart logs the user out (documented decision; see repo history).
-- No CI-enforced platform builds beyond Linux; no release signing config; sled is unmaintained upstream (fine for now, SQLite path exists).
-- Storage note: sled register is not transactional; SQLite schema has no migration mechanism yet.
+- Session tokens persist via OS-backed secure storage (desktop: keyring — Secret Service/Credential Manager/Keychain; Android: Keystore). On Linux without a Secret Service provider, apps start logged out (fail-safe, never plaintext).
+- No CI-enforced platform builds beyond Linux; no release signing config.
+- Storage note: SQLite (default) has a versioned migration mechanism; sled is an optional legacy backend and is unmaintained upstream.

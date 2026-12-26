@@ -189,11 +189,20 @@ pub fn run() {
                 .app_data_dir()
                 .expect("failed to resolve app data dir");
             std::fs::create_dir_all(&data_dir).expect("failed to create app data dir");
+            // Backend selection: `sled` feature overrides the default SQLite
+            // store. Exactly one backend is active per build.
+            #[cfg(feature = "sled")]
+            let store: Arc<dyn auth::AuthStore> = Arc::new(
+                auth::SledAuthStore::open(data_dir.join("myapps_db"))
+                    .expect("failed to open auth store"),
+            );
+            #[cfg(not(feature = "sled"))]
+            let store: Arc<dyn auth::AuthStore> = Arc::new(
+                auth::SqliteAuthStore::open(data_dir.join("myapps.db"))
+                    .expect("failed to open auth store"),
+            );
             let state = AppState {
-                store: Arc::new(
-                    auth::SledAuthStore::open(data_dir.join("myapps_db"))
-                        .expect("failed to open auth store"),
-                ),
+                store,
                 current_token: std::sync::Mutex::new(None),
                 secure: Arc::new(secure_store::KeyringSecureStore::new(
                     app.config().identifier.clone(),
@@ -211,12 +220,14 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auth::SledAuthStore;
+    use auth::SqliteAuthStore;
     use secure_store::{MockSecureStore, SecureStore};
 
     fn test_store() -> Arc<dyn AuthStore> {
         let dir = std::env::temp_dir().join(format!("myapps_lib_test_{}", uuid::Uuid::new_v4()));
-        Arc::new(SledAuthStore::open(dir).expect("open temp store"))
+        Arc::new(
+            SqliteAuthStore::open(dir.join("test.db")).expect("open temp store"),
+        )
     }
 
     fn test_app_state(fail_load: bool, fail_save: bool, fail_delete: bool) -> (AppState, Arc<MockSecureStore>) {
@@ -268,28 +279,27 @@ mod tests {
 
     #[test]
     fn restore_expired_token_starts_logged_out_and_clears() {
-        let (mock, sled) = {
-            let m = Arc::new(MockSecureStore::new());
-            let s = Arc::new(SledAuthStore::open(
-                std::env::temp_dir().join(format!("myapps_lib_test_{}", uuid::Uuid::new_v4())),
-            ).unwrap());
-            (m, s)
-        };
-        sled.register("alice", "password123").unwrap();
-        let (_, session) = sled.login("alice", "password123").unwrap();
-        sled.expire_session_for_test(&session.token);
+        let mock = Arc::new(MockSecureStore::new());
+        let sqlite = Arc::new(SqliteAuthStore::open(
+            std::env::temp_dir()
+                .join(format!("myapps_lib_test_{}", uuid::Uuid::new_v4()))
+                .join("test.db"),
+        ).unwrap());
+        sqlite.register("alice", "password123").unwrap();
+        let (_, session) = sqlite.login("alice", "password123").unwrap();
+        sqlite.expire_session_for_test(&session.token);
 
         // current_user detects expiry, reports SessionExpired and self-cleans
         // the expired session from the store.
         assert!(matches!(
-            sled.current_user(&session.token),
+            sqlite.current_user(&session.token),
             Err(AuthError::SessionExpired)
         ));
 
         // A stored token for an expired (now-consumed) session fails the
         // restore path: logged out, stored token cleared.
         let state = AppState {
-            store: sled.clone(),
+            store: sqlite.clone(),
             current_token: std::sync::Mutex::new(None),
             secure: mock.clone(),
         };

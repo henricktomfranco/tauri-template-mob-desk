@@ -21,7 +21,7 @@ jobs:
       - run: npm test
 
   backend:
-    name: Backend (sled + sqlite tests, clippy)
+    name: Backend (sqlite + sled tests, clippy)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,14 +33,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
-      - name: Tests (default sled store)
+      - name: Tests (default SQLite store, incl. migrations)
         run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Tests (sqlite feature)
-        run: cargo test --manifest-path src-tauri/Cargo.toml --features sqlite
+      - name: Tests (optional sled backend)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features sled
       - name: Clippy (warnings are errors)
         run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
-      - name: Clippy (sqlite feature, warnings are errors)
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --features sqlite -- -D warnings
+      - name: Clippy (sled feature, warnings are errors)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --features sled -- -D warnings
 
   # Cost control: Android builds are expensive (~15 min). Runs ONLY on manual
   # trigger from the Actions tab, never on push/PR.

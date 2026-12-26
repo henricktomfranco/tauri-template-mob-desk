@@ -73,6 +73,7 @@ RULES=(
   "src-tauri/Cargo.lock|myapps-backend|$CRATE|1"
   "src-tauri/src/main.rs|myapps_lib|$LIB|1"
   "src-tauri/src/lib.rs|myapps_db|$DB|1"
+  "src-tauri/src/lib.rs|myapps.db|${SNAKE}.db|1"
   "src-tauri/src/lib.rs|myapps_lib_test_|${SNAKE}_lib_test_|*"
   "src-tauri/src/auth.rs|myapps_test_|${SNAKE}_test_|*"
   "src-tauri/src/auth.rs|myapps_sqlite_test_|${SNAKE}_sqlite_test_|*"
@@ -119,7 +120,7 @@ echo "--- applying substitutions ---"
 for rule in "${RULES[@]}"; do
   IFS='|' read -r file old new _ <<< "$rule"
   if grep -qF "$old" "$file"; then
-    sed -i "s/$(printf '%s' "$old" | sed 's/[&/\]/\\&/g')/$(printf '%s' "$new" | sed 's/[&/]/\\&/g')/g" "$file"
+    sed -i "s/$(printf '%s' "$old" | sed 's/[&/\\.]/\\&/g')/$(printf '%s' "$new" | sed 's/[&/]/\\&/g')/g" "$file"
     echo "  replaced: $file :: $old -> $new"
   fi
 done
@@ -148,8 +149,8 @@ echo "--- running verification suite ---"
 [[ -d node_modules ]] || npm ci
 npm test || die "frontend tests failed"
 npm run build || die "frontend build failed"
-( cd src-tauri && PKG_CONFIG=${PKG_CONFIG:-/usr/bin/pkg-config} cargo test ) || die "rust tests (sled) failed"
-( cd src-tauri && PKG_CONFIG=${PKG_CONFIG:-/usr/bin/pkg-config} cargo test --features sqlite ) || die "rust tests (sqlite) failed"
+( cd src-tauri && PKG_CONFIG=${PKG_CONFIG:-/usr/bin/pkg-config} cargo test ) || die "rust tests (sqlite) failed"
+( cd src-tauri && PKG_CONFIG=${PKG_CONFIG:-/usr/bin/pkg-config} cargo test --features sled ) || die "rust tests (sled) failed"
 ( cd src-tauri && PKG_CONFIG=${PKG_CONFIG:-/usr/bin/pkg-config} cargo clippy -- -D warnings ) || die "clippy failed"
 
 echo "REBRAND COMPLETE: $NAME ($NEW_ID). All checks green."

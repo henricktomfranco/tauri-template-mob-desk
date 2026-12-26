@@ -4,14 +4,15 @@ use std::sync::Arc;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "sled")]
 use sled::IVec;
 use thiserror::Error;
 use uuid::Uuid;
 
-#[cfg(feature = "sqlite")]
 use rusqlite::{params, Connection, OptionalExtension};
 
-/// Username-keyed credential record: argon2 PHC hash + owning user id.
+/// Username-keyed credential record: argon2 PHC hash + owning user id (sled path).
+#[cfg(feature = "sled")]
 #[derive(Debug, Serialize, Deserialize)]
 struct Credential {
     hash: String,
@@ -100,6 +101,7 @@ impl From<serde_json::Error> for AuthError {
     }
 }
 
+#[cfg(feature = "sled")]
 impl From<sled::Error> for AuthError {
     fn from(e: sled::Error) -> Self {
         AuthError::Internal(e.to_string())
@@ -138,7 +140,9 @@ fn new_token() -> String {
     Uuid::new_v4().to_string()
 }
 
-/// Pure-Rust, file-backed auth store. No C compiler required.
+/// Pure-Rust, file-backed auth store (optional legacy backend; enable with
+/// `--features sled`). Requires no C compiler.
+#[cfg(feature = "sled")]
 pub struct SledAuthStore {
     users: sled::Tree,
     credentials: sled::Tree,
@@ -146,6 +150,7 @@ pub struct SledAuthStore {
     notes: sled::Tree,
 }
 
+#[cfg(feature = "sled")]
 impl SledAuthStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
         let path = path.into();
@@ -192,6 +197,7 @@ impl SledAuthStore {
     }
 }
 
+#[cfg(feature = "sled")]
 impl AuthStore for SledAuthStore {
     fn register(&self, username: &str, password: &str) -> Result<User, AuthError> {
         if self
@@ -358,12 +364,12 @@ pub struct AppState {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "sled")]
     fn temp_sled() -> SledAuthStore {
         let dir = std::env::temp_dir().join(format!("myapps_test_{}", Uuid::new_v4()));
         SledAuthStore::open(&dir).expect("open temp store")
     }
 
-    #[cfg(feature = "sqlite")]
     fn temp_sqlite() -> SqliteAuthStore {
         let dir = std::env::temp_dir().join(format!("myapps_sqlite_test_{}", Uuid::new_v4()));
         SqliteAuthStore::open(dir.join("test.db")).expect("open temp sqlite store")
@@ -461,6 +467,7 @@ mod tests {
 
     // ---- sled auth tests (default store) ----
 
+    #[cfg(feature = "sled")]
     #[test]
     fn register_and_login() {
         let store = temp_sled();
@@ -473,6 +480,7 @@ mod tests {
         assert!(!session.token.is_empty());
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn wrong_password_rejected() {
         let store = temp_sled();
@@ -483,6 +491,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn unknown_user_rejected() {
         let store = temp_sled();
@@ -492,6 +501,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn session_lifecycle() {
         let store = temp_sled();
@@ -508,6 +518,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn duplicate_register_rejected() {
         let store = temp_sled();
@@ -518,6 +529,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn empty_credentials_rejected() {
         let store = temp_sled();
@@ -530,36 +542,43 @@ mod tests {
 
     // ---- note ownership: sled (default store) ----
 
+    #[cfg(feature = "sled")]
     #[test]
     fn sled_auth_flow() {
         exercise_auth_flow(&temp_sled());
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn sled_owner_can_update_note() {
         exercise_owner_can_update(&temp_sled());
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn sled_owner_can_delete_note() {
         exercise_owner_can_delete(&temp_sled());
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn sled_cross_user_update_rejected_and_note_unchanged() {
         exercise_cross_user_update_rejected(&temp_sled());
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn sled_cross_user_delete_rejected_and_note_kept() {
         exercise_cross_user_delete_rejected(&temp_sled());
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn sled_get_note_respects_ownership() {
         exercise_get_note_ownership(&temp_sled());
     }
 
+    #[cfg(feature = "sled")]
     #[test]
     fn sled_unknown_note_rejected() {
         exercise_unknown_note_rejected(&temp_sled());
@@ -567,72 +586,175 @@ mod tests {
 
     // ---- note ownership + auth smoke: sqlite (feature-gated store) ----
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_auth_flow() {
         exercise_auth_flow(&temp_sqlite());
     }
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_owner_can_update_note() {
         exercise_owner_can_update(&temp_sqlite());
     }
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_owner_can_delete_note() {
         exercise_owner_can_delete(&temp_sqlite());
     }
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_cross_user_update_rejected_and_note_unchanged() {
         exercise_cross_user_update_rejected(&temp_sqlite());
     }
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_cross_user_delete_rejected_and_note_kept() {
         exercise_cross_user_delete_rejected(&temp_sqlite());
     }
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_get_note_respects_ownership() {
         exercise_get_note_ownership(&temp_sqlite());
     }
 
-    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_unknown_note_rejected() {
         exercise_unknown_note_rejected(&temp_sqlite());
     }
+
+    // ---- schema migrations (default SQLite backend) ----
+
+    fn user_version_of(store: &SqliteAuthStore) -> u32 {
+        store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn create_legacy_db(path: &std::path::Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(SqliteAuthStore::MIGRATIONS[0].1).unwrap();
+        conn.execute(
+            "INSERT INTO users (id, username, created_at) VALUES ('u1', 'legacy', '2020-01-01T00:00:00+00:00')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO credentials (username, hash) VALUES ('legacy', 'not-a-real-hash')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO notes (id, user_id, title, content, created_at, updated_at)
+             VALUES ('n1', 'u1', 'Legacy title', 'Legacy content', '2020-01-01T00:00:00+00:00', '2020-01-01T00:00:00+00:00')",
+            [],
+        ).unwrap();
+    }
+
+    #[test]
+    fn fresh_database_applies_all_migrations() {
+        let dir = std::env::temp_dir().join(format!("myapps_sqlite_test_{}", Uuid::new_v4()));
+        let store = SqliteAuthStore::open(dir.join("test.db")).unwrap();
+        assert_eq!(user_version_of(&store), SqliteAuthStore::MIGRATIONS.len() as u32);
+        // Every migration's tables exist and the store is fully usable.
+        exercise_auth_flow(&store);
+    }
+
+    #[test]
+    fn legacy_database_stamped_without_data_loss() {
+        let dir = std::env::temp_dir().join(format!("myapps_sqlite_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        create_legacy_db(&db_path);
+
+        let store = SqliteAuthStore::open(&db_path).unwrap();
+        assert_eq!(user_version_of(&store), 1, "legacy db must be stamped to baseline");
+
+        // Existing data survived untouched.
+        let notes = store.get_notes("u1").unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Legacy title");
+        assert_eq!(notes[0].content, "Legacy content");
+
+        // CRUD and ownership still work on the migrated database.
+        exercise_auth_flow(&store);
+        exercise_cross_user_update_rejected(&store);
+    }
+
+    #[test]
+    fn partially_initialized_database_fails_safely() {
+        let dir = std::env::temp_dir().join(format!("myapps_sqlite_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE users (id TEXT PRIMARY KEY);").unwrap();
+        drop(conn);
+
+        let result = SqliteAuthStore::open(&db_path);
+        assert!(result.is_err(), "partial schema must be rejected");
+        // Version untouched (no stamping, no destructive repair).
+        let conn = Connection::open(&db_path).unwrap();
+        let v: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 0);
+    }
+
+    #[test]
+    fn migration_failure_rolls_back_completely() {
+        let dir = std::env::temp_dir().join(format!("myapps_sqlite_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join("test.db")).unwrap();
+        let migrations = vec![
+            ("001_ok", "CREATE TABLE scratch (id TEXT);"),
+            ("002_broken", "CREATE TABLE broken (THIS IS NOT VALID SQL);"),
+        ];
+        let result = SqliteAuthStore::run_migrations_from(&conn, 0, &migrations);
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("002_broken"), "error must name the failed migration: {}", err);
+        // The failed migration's version bump rolled back with its transaction;
+        // the last successful migration's version (1) remains consistent.
+        let v: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 1, "user_version must equal the last successful migration");
+        // The successful migration's changes were part of ITS OWN committed
+        // transaction, but the failed one must have left no partial objects.
+        let broken: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'broken'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(broken, 0);
+    }
+
+    #[test]
+    fn unsupported_future_version_fails_safely() {
+        let dir = std::env::temp_dir().join(format!("myapps_sqlite_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 99").unwrap();
+        drop(conn);
+
+        let result = SqliteAuthStore::open(&db_path);
+        assert!(result.is_err(), "newer schema versions must be rejected");
+        let err = match result {
+            Err(e) => e,
+            Ok(_) => panic!("open must fail on unsupported schema version"),
+        };
+        assert!(err.to_string().contains("newer than this application supports"));
+    }
 }
 
-/// SQLite-backed store. Not wired into the app by default (lib.rs uses the
-/// sled store); kept as the production upgrade path behind `--features sqlite`
-/// and fully exercised by the feature-gated test suite.
-#[cfg(feature = "sqlite")]
+/// SQLite-backed auth store — the default backend (rusqlite bundled, no
+/// external SQLite required). Fully exercised by the default test suite.
 #[allow(dead_code)]
 pub struct SqliteAuthStore {
     db: std::sync::Mutex<Connection>,
 }
 
-#[cfg(feature = "sqlite")]
 #[allow(dead_code)]
 impl SqliteAuthStore {
-    pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
-        let path = path.into();
-        // `path` is the database FILE; only its parent directory is created.
-        // (The previous create_dir_all(&path) turned the db path into a
-        // directory, which made Connection::open fail at runtime.)
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| AuthError::Internal(e.to_string()))?;
-        }
-        let conn = Connection::open(&path).map_err(|e| AuthError::Internal(e.to_string()))?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS users (
+    /// Ordered, append-only schema migrations. Index i corresponds to
+    /// `PRAGMA user_version` = i+1. Never edit a shipped migration; append.
+    const MIGRATIONS: [(&str, &str); 1] = [(
+        "001_baseline_auth_schema",
+        "CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 username TEXT UNIQUE NOT NULL,
                 created_at TEXT NOT NULL
@@ -654,15 +776,155 @@ impl SqliteAuthStore {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );",
-        )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
+    )];
+
+    /// Tables and columns a legacy (pre-migration) database must already have
+    /// before it may be stamped as the baseline version without re-running DDL.
+    const LEGACY_NOTES_COLUMNS: [&str; 6] =
+        ["id", "user_id", "title", "content", "created_at", "updated_at"];
+    const LEGACY_USERS_COLUMNS: [&str; 3] = ["id", "username", "created_at"];
+
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
+        let path = path.into();
+        // `path` is the database FILE; only its parent directory is created.
+        // (The previous create_dir_all(&path) turned the db path into a
+        // directory, which made Connection::open fail at runtime.)
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| AuthError::Internal(e.to_string()))?;
+        }
+        let conn = Connection::open(&path).map_err(|e| AuthError::Internal(e.to_string()))?;
+        Self::migrate(&conn)?;
         Ok(Self {
             db: std::sync::Mutex::new(conn),
         })
     }
+
+    /// Bring the database to the latest schema version.
+    ///
+    /// - `user_version` 0 with **no** tables → fresh database: run all migrations.
+    /// - `user_version` 0 with a **complete legacy schema** → stamp baseline
+    ///   version without re-running DDL (preserves all existing data).
+    /// - `user_version` 0 with a **partial schema** → hard error (never guess).
+    /// - `user_version` beyond the latest known migration → hard error (the
+    ///   database was written by a newer application; refuse to touch it).
+    /// - Otherwise apply pending migrations one at a time, each in its own
+    ///   transaction; a failed migration rolls back fully and aborts open.
+    fn migrate(conn: &Connection) -> Result<(), AuthError> {
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        let latest = Self::MIGRATIONS.len() as u32;
+        if version > latest {
+            return Err(AuthError::Internal(format!(
+                "database schema version {} is newer than this application supports ({}); refusing to open",
+                version, latest
+            )));
+        }
+        if version == 0 && Self::legacy_schema_present(conn)? {
+            Self::validate_legacy_schema(conn)?;
+            conn.execute_batch("PRAGMA user_version = 1")
+                .map_err(|e| AuthError::Internal(e.to_string()))?;
+            return Ok(());
+        }
+        Self::run_migrations_from(conn, version, &Self::MIGRATIONS)
+    }
+
+    /// Apply pending migrations starting at `from` (0-based index) from the
+    /// given list. `migrate` passes `&Self::MIGRATIONS`; tests pass custom
+    /// lists so rollback behavior can be exercised with injected failures.
+    fn run_migrations_from(
+        conn: &Connection,
+        from: u32,
+        migrations: &[(&str, &str)],
+    ) -> Result<(), AuthError> {
+        for (idx, (name, sql)) in migrations.iter().enumerate().skip(from as usize) {
+            let target = (idx + 1) as u32;
+            let batch = format!(
+                "BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {target};\nCOMMIT;"
+            );
+            if let Err(e) = conn.execute_batch(&batch) {
+                // Roll back the failed migration explicitly; the version bump
+                // is inside the same transaction, so it rolls back with it.
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(AuthError::Internal(format!(
+                    "migration {} failed: {}",
+                    name, e
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// True if any of the schema tables exist (candidate for legacy stamping).
+    fn legacy_schema_present(conn: &Connection) -> Result<bool, AuthError> {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+                 AND name IN ('users', 'credentials', 'sessions', 'notes')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        Ok(count > 0)
+    }
+
+    /// A legacy database is only stampable when ALL baseline tables exist with
+    /// their required columns. Anything less is treated as a corrupt/partial
+    /// database and rejected.
+    fn validate_legacy_schema(conn: &Connection) -> Result<(), AuthError> {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+                 AND name IN ('users', 'credentials', 'sessions', 'notes')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        if count != 4 {
+            return Err(AuthError::Internal(format!(
+                "partially initialized database: found {} of 4 schema tables; refusing to migrate",
+                count
+            )));
+        }
+        for (table, required) in [
+            ("notes", &Self::LEGACY_NOTES_COLUMNS[..]),
+            ("users", &Self::LEGACY_USERS_COLUMNS[..]),
+        ] {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({})", table))
+                .map_err(|e| AuthError::Internal(e.to_string()))?;
+            let mut columns: Vec<String> = Vec::new();
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| AuthError::Internal(e.to_string()))?;
+            for col in rows {
+                columns.push(col.map_err(|e| AuthError::Internal(e.to_string()))?);
+            }
+            for expected in required {
+                if !columns.iter().any(|c| c == expected) {
+                    return Err(AuthError::Internal(format!(
+                        "malformed legacy database: table '{}' is missing column '{}'; refusing to migrate",
+                        table, expected
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Test-only: force-expire a stored session so restore/expiry handling can
+    /// be tested without clock control.
+    #[cfg(test)]
+    pub fn expire_session_for_test(&self, token: &str) {
+        let db = self.db.lock().expect("sqlite db poisoned");
+        let _ = db.execute(
+            "UPDATE sessions SET expires_at = '2000-01-01T00:00:00+00:00' WHERE token = ?1",
+            params![token],
+        );
+    }
 }
 
-#[cfg(feature = "sqlite")]
+#[allow(dead_code)]
 impl AuthStore for SqliteAuthStore {
     fn register(&self, username: &str, password: &str) -> Result<User, AuthError> {
         let db = self.db.lock().map_err(|e| AuthError::Internal(e.to_string()))?;

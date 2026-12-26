@@ -14,9 +14,9 @@ Rules for AI agents (and humans) working in this repository. Violations fail rev
 
 ```bash
 cd src-tauri && PKG_CONFIG=/usr/bin/pkg-config cargo test
-cd src-tauri && PKG_CONFIG=/usr/bin/pkg-config cargo test --features sqlite
+cd src-tauri && PKG_CONFIG=/usr/bin/pkg-config cargo test --features sled
 cd src-tauri && PKG_CONFIG=/usr/bin/pkg-config cargo clippy -- -D warnings
-cd src-tauri && PKG_CONFIG=/usr/bin/pkg-config cargo clippy --features sqlite -- -D warnings
+cd src-tauri && PKG_CONFIG=/usr/bin/pkg-config cargo clippy --features sled -- -D warnings
 npm test
 npm run build
 ```
