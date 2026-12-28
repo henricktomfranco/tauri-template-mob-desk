@@ -14,6 +14,21 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Optional release signing. Credentials live in an ignored
+// keystore.properties (see .gitignore) pointing at a keystore kept
+// OUTSIDE the repository; each rebranded app generates its own keystore.
+// Expected keys: storeFile (absolute path), keyAlias, password (used for
+// both store and key, per the official Tauri signing guide). Absent or
+// empty file: release builds produce an unmistakable
+// app-universal-release-unsigned.apk. Signing runs only for release
+// builds, so debug builds are unaffected either way.
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+
 android {
     compileSdk = 37
     namespace = "com.myapps.app"
@@ -24,6 +39,16 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        create("release") {
+            if (!keystoreProperties.isEmpty) {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("password")
+                storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+                storePassword = keystoreProperties.getProperty("password")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,6 +64,9 @@ android {
             }
         }
         getByName("release") {
+            if (!keystoreProperties.isEmpty) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                enable = true
             }

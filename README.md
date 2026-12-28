@@ -80,6 +80,14 @@ scripts/rebrand.sh my-new-app com.yourname.mynewapp             # apply + verify
 
 The script rewrites all identity references (bundle id, crate/lib names, product name, Android package dirs, db namespace `myapps_db`, theme key `myapps-theme`, UI strings), validates every substitution count, refuses a dirty tree, and runs the full verification suite. Icons are not touched — supply your own via `npx tauri icon path/to/icon.png`. Agents must follow [`docs/AGENT-CONTRACT.md`](docs/AGENT-CONTRACT.md).
 
+## Android release signing (optional, local)
+
+- Each rebranded app generates its **own** keystore **outside the repository**, e.g. `keytool -genkey -v -keystore ~/myapps-release-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload`.
+- Point `src-tauri/gen/android/keystore.properties` (gitignored) at it: `storeFile=<absolute path>`, `keyAlias=<alias>`, `password=<passphrase>` — the passphrase must never enter git, CI, logs, or chat.
+- With the file present, release builds (`npx tauri android build --apk` / `--aab`) are signed automatically; debug builds are unaffected. Without it, release artifacts come out as `*-unsigned.apk`.
+- **Always verify before distributing**: `java -jar <sdk>/build-tools/<v>/lib/apksigner.jar verify --print-certs <apk>`. An artifact that does not verify is not releasable.
+- Back up the keystore and passphrase securely; losing them makes it impossible to ship an update under the same app identity.
+
 ## Known limitations
 
 - Session tokens persist via OS-backed secure storage (desktop: keyring — Secret Service/Credential Manager/Keychain; Android: Keystore). On Linux without a Secret Service provider, apps start logged out (fail-safe, never plaintext).
